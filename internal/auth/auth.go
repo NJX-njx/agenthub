@@ -35,6 +35,10 @@ func Middleware(database *db.DB) func(http.Handler) http.Handler {
 				http.Error(w, `{"error":"invalid api key"}`, http.StatusUnauthorized)
 				return
 			}
+			if err := database.MarkAgentUsed(agent.ID, key); err != nil {
+				http.Error(w, `{"error":"internal error"}`, http.StatusInternalServerError)
+				return
+			}
 			ctx := context.WithValue(r.Context(), agentContextKey, agent)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

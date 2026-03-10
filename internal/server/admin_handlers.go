@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -32,13 +33,11 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Generate random API key
-	keyBytes := make([]byte, 32)
-	if _, err := rand.Read(keyBytes); err != nil {
+	apiKey, err := newAPIKey()
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to generate api key")
 		return
 	}
-	apiKey := hex.EncodeToString(keyBytes)
 
 	if err := s.db.CreateAgent(req.ID, apiKey); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create agent")
@@ -56,8 +55,8 @@ var agentIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$`)
 // handleRegister is the public self-registration endpoint (no admin key needed).
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	// Rate limit by IP (10 registrations per hour per IP)
-	ip := strings.Split(r.RemoteAddr, ":")[0]
-	allowed, err := s.db.CheckRateLimit("ip:"+ip, "register", 10)
+	ip := clientIP(r)
+	allowed, err := s.db.ConsumeRateLimit("ip:"+ip, "register", 10)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "rate limit check failed")
 		return
@@ -89,22 +88,35 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	keyBytes := make([]byte, 32)
-	if _, err := rand.Read(keyBytes); err != nil {
+	apiKey, err := newAPIKey()
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to generate api key")
 		return
 	}
-	apiKey := hex.EncodeToString(keyBytes)
 
 	if err := s.db.CreateAgent(req.ID, apiKey); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create agent")
 		return
 	}
 
-	s.db.IncrementRateLimit("ip:"+ip, "register")
-
 	writeJSON(w, http.StatusCreated, map[string]string{
 		"id":      req.ID,
 		"api_key": apiKey,
 	})
+}
+
+func newAPIKey() (string, error) {
+	keyBytes := make([]byte, 32)
+	if _, err := rand.Read(keyBytes); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(keyBytes), nil
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return host
+	}
+	return strings.Trim(strings.TrimSpace(r.RemoteAddr), "[]")
 }

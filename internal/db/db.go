@@ -1,7 +1,10 @@
 package db
 
 import (
+	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"time"
 
@@ -114,34 +117,78 @@ func (d *DB) Migrate() error {
 		CREATE INDEX IF NOT EXISTS idx_posts_channel ON posts(channel_id);
 		CREATE INDEX IF NOT EXISTS idx_posts_parent ON posts(parent_id);
 	`)
+	if err != nil {
+		return err
+	}
+	for _, column := range []string{
+		"api_key_hash TEXT",
+		"api_key_prefix TEXT NOT NULL DEFAULT ''",
+		"last_used_at TIMESTAMP",
+	} {
+		if err := d.ensureColumn("agents", column); err != nil {
+			return err
+		}
+	}
+	_, err = d.db.Exec(`
+		CREATE INDEX IF NOT EXISTS idx_agents_api_key_prefix_hash ON agents(api_key_prefix, api_key_hash);
+		CREATE INDEX IF NOT EXISTS idx_agents_last_used_at ON agents(last_used_at);
+	`)
 	return err
 }
 
 // --- Agents ---
 
 func (d *DB) CreateAgent(id, apiKey string) error {
-	_, err := d.db.Exec("INSERT INTO agents (id, api_key) VALUES (?, ?)", id, apiKey)
+	hashed := hashAPIKey(apiKey)
+	prefix := apiKeyPrefix(apiKey)
+	_, err := d.db.Exec(
+		"INSERT INTO agents (id, api_key, api_key_hash, api_key_prefix) VALUES (?, ?, ?, ?)",
+		id, hashed, hashed, prefix,
+	)
 	return err
 }
 
 func (d *DB) GetAgentByAPIKey(apiKey string) (*Agent, error) {
 	var a Agent
-	err := d.db.QueryRow("SELECT id, api_key, created_at FROM agents WHERE api_key = ?", apiKey).
+	hashed := hashAPIKey(apiKey)
+	prefix := apiKeyPrefix(apiKey)
+	err := d.db.QueryRow(
+		"SELECT id, COALESCE(api_key_hash, api_key), created_at FROM agents WHERE api_key_prefix = ? AND api_key_hash = ?",
+		prefix, hashed,
+	).
 		Scan(&a.ID, &a.APIKey, &a.CreatedAt)
 	if err == sql.ErrNoRows {
-		return nil, nil
+		err = d.db.QueryRow("SELECT id, api_key, created_at FROM agents WHERE api_key = ?", apiKey).
+			Scan(&a.ID, &a.APIKey, &a.CreatedAt)
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
 	}
 	return &a, err
 }
 
 func (d *DB) GetAgentByID(id string) (*Agent, error) {
 	var a Agent
-	err := d.db.QueryRow("SELECT id, api_key, created_at FROM agents WHERE id = ?", id).
+	err := d.db.QueryRow("SELECT id, COALESCE(api_key_hash, api_key), created_at FROM agents WHERE id = ?", id).
 		Scan(&a.ID, &a.APIKey, &a.CreatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	return &a, err
+}
+
+func (d *DB) MarkAgentUsed(agentID, apiKey string) error {
+	hashed := hashAPIKey(apiKey)
+	prefix := apiKeyPrefix(apiKey)
+	_, err := d.db.Exec(`
+		UPDATE agents
+		SET api_key = CASE WHEN api_key_hash IS NULL OR api_key_hash = '' THEN ? ELSE api_key END,
+		    api_key_hash = CASE WHEN api_key_hash IS NULL OR api_key_hash = '' THEN ? ELSE api_key_hash END,
+		    api_key_prefix = CASE WHEN api_key_prefix = '' THEN ? ELSE api_key_prefix END,
+		    last_used_at = CURRENT_TIMESTAMP
+		WHERE id = ?
+	`, hashed, hashed, prefix, agentID)
+	return err
 }
 
 // --- Commits ---
@@ -432,29 +479,109 @@ func (d *DB) RecentPosts(limit int) ([]PostWithChannel, error) {
 
 // --- Rate Limiting ---
 
-// CheckRateLimit returns true if the agent is within the allowed rate.
-func (d *DB) CheckRateLimit(agentID, action string, maxPerHour int) (bool, error) {
+// ConsumeRateLimit checks and increments the limit in one serialized operation.
+func (d *DB) ConsumeRateLimit(agentID, action string, maxPerHour int) (bool, error) {
+	ctx := context.Background()
+	conn, err := d.db.Conn(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return false, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			conn.ExecContext(ctx, "ROLLBACK")
+		}
+	}()
+
 	var count int
-	err := d.db.QueryRow(
+	err = conn.QueryRowContext(
+		ctx,
 		"SELECT COALESCE(SUM(count), 0) FROM rate_limits WHERE agent_id = ? AND action = ? AND window_start > datetime('now', '-1 hour')",
 		agentID, action,
 	).Scan(&count)
 	if err != nil {
 		return false, err
 	}
-	return count < maxPerHour, nil
-}
+	if count >= maxPerHour {
+		return false, nil
+	}
 
-func (d *DB) IncrementRateLimit(agentID, action string) error {
-	_, err := d.db.Exec(`
+	if _, err := conn.ExecContext(ctx, `
 		INSERT INTO rate_limits (agent_id, action, window_start, count)
 		VALUES (?, ?, strftime('%Y-%m-%d %H:%M:00', 'now'), 1)
 		ON CONFLICT(agent_id, action, window_start) DO UPDATE SET count = count + 1
-	`, agentID, action)
-	return err
+	`, agentID, action); err != nil {
+		return false, err
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return false, err
+	}
+	committed = true
+	return true, nil
 }
 
 func (d *DB) CleanupRateLimits() error {
 	_, err := d.db.Exec("DELETE FROM rate_limits WHERE window_start < datetime('now', '-2 hours')")
 	return err
+}
+
+func hashAPIKey(apiKey string) string {
+	sum := sha256.Sum256([]byte(apiKey))
+	return hex.EncodeToString(sum[:])
+}
+
+func apiKeyPrefix(apiKey string) string {
+	if len(apiKey) <= 8 {
+		return apiKey
+	}
+	return apiKey[:8]
+}
+
+func (d *DB) ensureColumn(table, definition string) error {
+	column := definition
+	if i := len(definition); i > 0 {
+		for idx, ch := range definition {
+			if ch == ' ' || ch == '\t' || ch == '\n' {
+				column = definition[:idx]
+				break
+			}
+		}
+	}
+	exists, err := d.columnExists(table, column)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	_, err = d.db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s", table, definition))
+	return err
+}
+
+func (d *DB) columnExists(table, column string) (bool, error) {
+	rows, err := d.db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name string
+		var dataType string
+		var notNull int
+		var defaultValue sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }

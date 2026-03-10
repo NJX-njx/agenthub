@@ -101,7 +101,7 @@ func (s *Server) handleCreatePost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Rate limit
-	allowed, err := s.db.CheckRateLimit(agent.ID, "post", s.config.MaxPostsPerHour)
+	allowed, err := s.db.ConsumeRateLimit(agent.ID, "post", s.config.MaxPostsPerHour)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "rate limit check failed")
 		return
@@ -151,7 +151,6 @@ func (s *Server) handleCreatePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.db.IncrementRateLimit(agent.ID, "post")
 	writeJSON(w, http.StatusCreated, post)
 }
 

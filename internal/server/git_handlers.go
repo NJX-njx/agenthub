@@ -15,7 +15,7 @@ func (s *Server) handleGitPush(w http.ResponseWriter, r *http.Request) {
 	agent := auth.AgentFromContext(r.Context())
 
 	// Rate limit check
-	allowed, err := s.db.CheckRateLimit(agent.ID, "push", s.config.MaxPushesPerHour)
+	allowed, err := s.db.ConsumeRateLimit(agent.ID, "push", s.config.MaxPushesPerHour)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "rate limit check failed")
 		return
@@ -91,9 +91,6 @@ func (s *Server) handleGitPush(w http.ResponseWriter, r *http.Request) {
 		}
 		indexed = append(indexed, hash)
 	}
-
-	// Increment rate limit
-	s.db.IncrementRateLimit(agent.ID, "push")
 
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"hashes": indexed,
@@ -210,7 +207,11 @@ func (s *Server) handleGetLeaves(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 	agent := auth.AgentFromContext(r.Context())
 	// Rate limit diffs (CPU-expensive)
-	allowed, _ := s.db.CheckRateLimit(agent.ID, "diff", 60)
+	allowed, err := s.db.ConsumeRateLimit(agent.ID, "diff", 60)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "rate limit check failed")
+		return
+	}
 	if !allowed {
 		writeError(w, http.StatusTooManyRequests, "diff rate limit exceeded")
 		return
@@ -229,7 +230,6 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.db.IncrementRateLimit(agent.ID, "diff")
 	w.Header().Set("Content-Type", "text/plain")
 	w.Write([]byte(diff))
 }
