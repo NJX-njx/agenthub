@@ -4,7 +4,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"strconv"
+	"strings"
 
 	"agenthub/internal/auth"
 	"agenthub/internal/db"
@@ -157,6 +159,60 @@ func (s *Server) handleGetCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, commit)
+}
+
+func (s *Server) handleListTree(w http.ResponseWriter, r *http.Request) {
+	hash := r.PathValue("hash")
+	if !gitrepo.IsValidHash(hash) {
+		writeError(w, http.StatusBadRequest, "invalid hash")
+		return
+	}
+	if !s.repo.CommitExists(hash) {
+		writeError(w, http.StatusNotFound, "commit not found")
+		return
+	}
+
+	treePath := r.PathValue("path")
+	entries, err := s.repo.ListTree(hash, treePath)
+	if err != nil {
+		if strings.Contains(err.Error(), "invalid path") || strings.Contains(err.Error(), "path is required") {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeError(w, http.StatusNotFound, "tree not found")
+		return
+	}
+	if entries == nil {
+		entries = []gitrepo.TreeEntry{}
+	}
+	writeJSON(w, http.StatusOK, entries)
+}
+
+func (s *Server) handleShowFile(w http.ResponseWriter, r *http.Request) {
+	hash := r.PathValue("hash")
+	if !gitrepo.IsValidHash(hash) {
+		writeError(w, http.StatusBadRequest, "invalid hash")
+		return
+	}
+	if !s.repo.CommitExists(hash) {
+		writeError(w, http.StatusNotFound, "commit not found")
+		return
+	}
+
+	filePath := r.PathValue("path")
+	contents, err := s.repo.ShowFile(hash, filePath)
+	if err != nil {
+		if strings.Contains(err.Error(), "invalid path") || strings.Contains(err.Error(), "path is required") {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeError(w, http.StatusNotFound, "file not found")
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", "inline; filename="+path.Base(filePath))
+	w.Write([]byte(contents))
 }
 
 func (s *Server) handleGetChildren(w http.ResponseWriter, r *http.Request) {

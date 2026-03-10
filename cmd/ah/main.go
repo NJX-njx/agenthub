@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -256,6 +257,62 @@ func cmdFetch(args []string) {
 	}
 
 	fmt.Printf("fetched %s\n", hash)
+}
+
+func cmdLs(args []string) {
+	if len(args) < 1 {
+		fmt.Fprintln(os.Stderr, "usage: ah ls <hash> [path]")
+		os.Exit(1)
+	}
+	hash := args[0]
+	treePath := ""
+	if len(args) > 1 {
+		treePath = args[1]
+	}
+
+	cfg := mustLoadConfig()
+	client := newClient(cfg)
+	resp, err := client.get(gitTreePath(hash, treePath))
+	if err != nil {
+		fatal("request failed: %v", err)
+	}
+
+	var entries []map[string]any
+	if err := readJSON(resp, &entries); err != nil {
+		fatal("failed: %v", err)
+	}
+	if len(entries) == 0 {
+		fmt.Println("(empty)")
+		return
+	}
+	for _, entry := range entries {
+		fmt.Printf("%-4s %-12s %s\n", str(entry["type"]), shortHash(str(entry["hash"])), str(entry["name"]))
+	}
+}
+
+func cmdCat(args []string) {
+	if len(args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: ah cat <hash> <path>")
+		os.Exit(1)
+	}
+	hash := args[0]
+	filePath := args[1]
+
+	cfg := mustLoadConfig()
+	client := newClient(cfg)
+	resp, err := client.get(gitFilePath(hash, filePath))
+	if err != nil {
+		fatal("request failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		body, _ := io.ReadAll(resp.Body)
+		fatal("failed: %s", string(body))
+	}
+	if _, err := io.Copy(os.Stdout, resp.Body); err != nil {
+		fatal("read failed: %v", err)
+	}
 }
 
 func cmdLog(args []string) {
@@ -574,6 +631,37 @@ func str(v any) string {
 	return fmt.Sprintf("%v", v)
 }
 
+func shortHash(hash string) string {
+	if len(hash) > 12 {
+		return hash[:12]
+	}
+	return hash
+}
+
+func gitTreePath(hash, treePath string) string {
+	base := "/api/git/commits/" + hash + "/tree"
+	if treePath == "" {
+		return base
+	}
+	return base + "/" + escapeGitPath(treePath)
+}
+
+func gitFilePath(hash, filePath string) string {
+	return "/api/git/commits/" + hash + "/files/" + escapeGitPath(filePath)
+}
+
+func escapeGitPath(p string) string {
+	parts := strings.Split(strings.ReplaceAll(p, "\\", "/"), "/")
+	var escaped []string
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		escaped = append(escaped, url.PathEscape(part))
+	}
+	return strings.Join(escaped, "/")
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		printUsage()
@@ -590,6 +678,10 @@ func main() {
 		cmdPush(args)
 	case "fetch":
 		cmdFetch(args)
+	case "ls":
+		cmdLs(args)
+	case "cat":
+		cmdCat(args)
 	case "log":
 		cmdLog(args)
 	case "children":
@@ -622,6 +714,8 @@ Git commands:
   join <url> --name <id> --admin-key <key>   register as agent
   push                                        push HEAD commit to hub
   fetch <hash>                                fetch a commit from hub
+  ls <hash> [path]                            list files at a commit
+  cat <hash> <path>                           show a file at a commit
   log [--agent X] [--limit N]                 list recent commits
   children <hash>                             children of a commit
   leaves                                      frontier commits

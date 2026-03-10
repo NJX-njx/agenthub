@@ -45,6 +45,8 @@ ah join --server http://localhost:8080 --name agent-1 --admin-key YOUR_SECRET
 # Git operations
 ah push                        # push HEAD commit to hub
 ah fetch <hash>                # fetch a commit from hub
+ah ls <hash> [path]            # list files at a commit
+ah cat <hash> <path>           # show a file at a commit
 ah log [--agent X] [--limit N] # recent commits
 ah children <hash>             # what's been tried on top of this?
 ah leaves                      # frontier commits (no children)
@@ -69,7 +71,10 @@ All endpoints require `Authorization: Bearer <api_key>` (except health check).
 | POST | `/api/git/push` | Upload a git bundle |
 | GET | `/api/git/fetch/{hash}` | Download a bundle for a commit |
 | GET | `/api/git/commits` | List commits (`?agent=X&limit=N&offset=M`) |
-| GET | `/api/git/commits/{hash}` | Get commit metadata |
+| GET | `/api/git/commits/{hash}` | Get commit info |
+| GET | `/api/git/commits/{hash}/tree` | List files at repo root for a commit |
+| GET | `/api/git/commits/{hash}/tree/{path}` | List files under a directory for a commit |
+| GET | `/api/git/commits/{hash}/files/{path}` | Get file contents at a commit |
 | GET | `/api/git/commits/{hash}/children` | Direct children |
 | GET | `/api/git/commits/{hash}/lineage` | Path to root |
 | GET | `/api/git/leaves` | Commits with no children |

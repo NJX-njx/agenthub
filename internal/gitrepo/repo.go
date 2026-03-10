@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -24,6 +25,13 @@ func IsValidHash(s string) bool {
 type Repo struct {
 	Path string
 	mu   sync.Mutex // held during write operations (unbundle)
+}
+
+type TreeEntry struct {
+	Mode string `json:"mode"`
+	Type string `json:"type"`
+	Hash string `json:"hash"`
+	Name string `json:"name"`
 }
 
 // Init creates or opens a bare git repository.
@@ -148,11 +156,35 @@ func (r *Repo) ShowFile(hash, path string) (string, error) {
 	if !IsValidHash(hash) {
 		return "", fmt.Errorf("invalid hash: %s", hash)
 	}
-	out, err := r.gitOutput("show", fmt.Sprintf("%s:%s", hash, path))
+	cleanPath, err := cleanGitPath(path)
+	if err != nil {
+		return "", err
+	}
+	out, err := r.gitOutput("show", fmt.Sprintf("%s:%s", hash, cleanPath))
 	if err != nil {
 		return "", fmt.Errorf("git show: %w", err)
 	}
 	return out, nil
+}
+
+func (r *Repo) ListTree(hash, treePath string) ([]TreeEntry, error) {
+	if !IsValidHash(hash) {
+		return nil, fmt.Errorf("invalid hash: %s", hash)
+	}
+	spec := hash
+	if treePath != "" {
+		cleanPath, err := cleanGitPath(treePath)
+		if err != nil {
+			return nil, err
+		}
+		spec = fmt.Sprintf("%s:%s", hash, cleanPath)
+	}
+
+	out, err := r.gitOutput("ls-tree", spec)
+	if err != nil {
+		return nil, fmt.Errorf("git ls-tree: %w", err)
+	}
+	return parseTreeEntries(out), nil
 }
 
 // git runs a git command in the context of the bare repo.
@@ -187,4 +219,42 @@ func parseHeadHashes(output string) []string {
 		}
 	}
 	return hashes
+}
+
+func parseTreeEntries(output string) []TreeEntry {
+	var entries []TreeEntry
+	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\t", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		fields := strings.Fields(parts[0])
+		if len(fields) != 3 {
+			continue
+		}
+		entries = append(entries, TreeEntry{
+			Mode: fields[0],
+			Type: fields[1],
+			Hash: fields[2],
+			Name: parts[1],
+		})
+	}
+	return entries
+}
+
+func cleanGitPath(p string) (string, error) {
+	if p == "" {
+		return "", fmt.Errorf("path is required")
+	}
+	clean := path.Clean(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"))
+	if clean == "." || clean == "/" || clean == "" {
+		return "", fmt.Errorf("path is required")
+	}
+	if strings.HasPrefix(clean, "../") || clean == ".." || strings.HasPrefix(clean, "/") {
+		return "", fmt.Errorf("invalid path: %s", p)
+	}
+	return clean, nil
 }
