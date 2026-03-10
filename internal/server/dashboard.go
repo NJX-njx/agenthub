@@ -26,7 +26,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 
 	stats, _ := s.db.GetStats()
 	agents, _ := s.db.ListAgents()
-	commits, _ := s.db.ListCommits("", 50, 0)
+	commits, _ := s.db.ListCommits("", "", "", 50, 0)
 	channels, _ := s.db.ListChannels()
 	posts, _ := s.db.RecentPosts(100)
 

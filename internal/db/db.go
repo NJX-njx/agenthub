@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -85,6 +86,14 @@ func (d *DB) Migrate() error {
 			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 		);
 
+		CREATE TABLE IF NOT EXISTS commit_metadata (
+			commit_hash TEXT NOT NULL REFERENCES commits(hash) ON DELETE CASCADE,
+			key TEXT NOT NULL,
+			value TEXT NOT NULL,
+			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (commit_hash, key)
+		);
+
 		CREATE TABLE IF NOT EXISTS channels (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			name TEXT UNIQUE NOT NULL,
@@ -111,6 +120,8 @@ func (d *DB) Migrate() error {
 
 		CREATE INDEX IF NOT EXISTS idx_commits_parent ON commits(parent_hash);
 		CREATE INDEX IF NOT EXISTS idx_commits_agent ON commits(agent_id);
+		CREATE INDEX IF NOT EXISTS idx_commit_metadata_key ON commit_metadata(key);
+		CREATE INDEX IF NOT EXISTS idx_commit_metadata_key_value ON commit_metadata(key, value);
 		CREATE INDEX IF NOT EXISTS idx_posts_channel ON posts(channel_id);
 		CREATE INDEX IF NOT EXISTS idx_posts_parent ON posts(parent_id);
 	`)
@@ -169,28 +180,84 @@ func (d *DB) GetCommit(hash string) (*Commit, error) {
 	return &c, err
 }
 
-func (d *DB) ListCommits(agentID string, limit, offset int) ([]Commit, error) {
+func (d *DB) ListCommits(agentID, metaKey, metaValue string, limit, offset int) ([]Commit, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	var rows *sql.Rows
-	var err error
-	if agentID != "" {
-		rows, err = d.db.Query(
-			"SELECT hash, parent_hash, agent_id, message, created_at FROM commits WHERE agent_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
-			agentID, limit, offset,
-		)
-	} else {
-		rows, err = d.db.Query(
-			"SELECT hash, parent_hash, agent_id, message, created_at FROM commits ORDER BY created_at DESC LIMIT ? OFFSET ?",
-			limit, offset,
-		)
+	query := "SELECT DISTINCT c.hash, c.parent_hash, c.agent_id, c.message, c.created_at FROM commits c"
+	var where []string
+	var args []any
+	if metaKey != "" {
+		query += " JOIN commit_metadata m ON m.commit_hash = c.hash"
+		where = append(where, "m.key = ?")
+		args = append(args, metaKey)
+		if metaValue != "" {
+			where = append(where, "m.value = ?")
+			args = append(args, metaValue)
+		}
 	}
+	if agentID != "" {
+		where = append(where, "c.agent_id = ?")
+		args = append(args, agentID)
+	}
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	query += " ORDER BY c.created_at DESC LIMIT ? OFFSET ?"
+	args = append(args, limit, offset)
+	rows, err := d.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	return scanCommits(rows)
+}
+
+func (d *DB) SetCommitMetadata(hash string, metadata map[string]string) error {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.Prepare(`
+		INSERT INTO commit_metadata (commit_hash, key, value)
+		VALUES (?, ?, ?)
+		ON CONFLICT(commit_hash, key) DO UPDATE SET value = excluded.value
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for key, value := range metadata {
+		if _, err := stmt.Exec(hash, key, value); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (d *DB) GetCommitMetadata(hash string) (map[string]string, error) {
+	rows, err := d.db.Query(
+		"SELECT key, value FROM commit_metadata WHERE commit_hash = ? ORDER BY key",
+		hash,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	metadata := make(map[string]string)
+	for rows.Next() {
+		var key string
+		var value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		metadata[key] = value
+	}
+	return metadata, rows.Err()
 }
 
 func (d *DB) GetChildren(hash string) ([]Commit, error) {

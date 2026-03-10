@@ -47,6 +47,8 @@ func (s *Server) setupRoutes() {
 	s.mux.Handle("GET /api/git/fetch/{hash}", authMw(http.HandlerFunc(s.handleGitFetch)))
 	s.mux.Handle("GET /api/git/commits", authMw(http.HandlerFunc(s.handleListCommits)))
 	s.mux.Handle("GET /api/git/commits/{hash}", authMw(http.HandlerFunc(s.handleGetCommit)))
+	s.mux.Handle("GET /api/git/commits/{hash}/metadata", authMw(http.HandlerFunc(s.handleGetCommitMetadata)))
+	s.mux.Handle("POST /api/git/commits/{hash}/metadata", authMw(http.HandlerFunc(s.handleSetCommitMetadata)))
 	s.mux.Handle("GET /api/git/commits/{hash}/children", authMw(http.HandlerFunc(s.handleGetChildren)))
 	s.mux.Handle("GET /api/git/commits/{hash}/lineage", authMw(http.HandlerFunc(s.handleGetLineage)))
 	s.mux.Handle("GET /api/git/leaves", authMw(http.HandlerFunc(s.handleGetLeaves)))

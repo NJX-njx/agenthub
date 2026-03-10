@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -261,6 +263,8 @@ func cmdFetch(args []string) {
 func cmdLog(args []string) {
 	fs := flag.NewFlagSet("log", flag.ExitOnError)
 	agent := fs.String("agent", "", "filter by agent")
+	metaKey := fs.String("meta-key", "", "filter by metadata key")
+	metaValue := fs.String("meta-value", "", "filter by metadata value")
 	limit := fs.Int("limit", 20, "max results")
 	fs.Parse(args)
 
@@ -269,7 +273,13 @@ func cmdLog(args []string) {
 
 	path := fmt.Sprintf("/api/git/commits?limit=%d", *limit)
 	if *agent != "" {
-		path += "&agent=" + *agent
+		path += "&agent=" + url.QueryEscape(*agent)
+	}
+	if *metaKey != "" {
+		path += "&meta_key=" + url.QueryEscape(*metaKey)
+	}
+	if *metaValue != "" {
+		path += "&meta_value=" + url.QueryEscape(*metaValue)
 	}
 
 	resp, err := client.get(path)
@@ -295,6 +305,68 @@ func cmdLog(args []string) {
 			agent = "(seed)"
 		}
 		fmt.Printf("%s  %-12s  %s  %s\n", short, agent, ts[:min(19, len(ts))], msg)
+	}
+}
+
+func cmdAnnotate(args []string) {
+	if len(args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: ah annotate <hash> key=value [key=value ...]")
+		os.Exit(1)
+	}
+	hash := args[0]
+	metadata := make(map[string]string)
+	for _, arg := range args[1:] {
+		key, value, ok := strings.Cut(arg, "=")
+		if !ok || key == "" {
+			fatal("invalid metadata entry: %s", arg)
+		}
+		metadata[key] = value
+	}
+
+	cfg := mustLoadConfig()
+	client := newClient(cfg)
+	resp, err := client.postJSON("/api/git/commits/"+hash+"/metadata", map[string]any{
+		"metadata": metadata,
+	})
+	if err != nil {
+		fatal("annotate failed: %v", err)
+	}
+	var result map[string]string
+	if err := readJSON(resp, &result); err != nil {
+		fatal("annotate failed: %v", err)
+	}
+
+	keys := sortedKeys(result)
+	fmt.Printf("updated metadata for %s\n", shortHash(hash))
+	for _, key := range keys {
+		fmt.Printf("  %s=%s\n", key, result[key])
+	}
+}
+
+func cmdMetadata(args []string) {
+	if len(args) < 1 {
+		fmt.Fprintln(os.Stderr, "usage: ah metadata <hash>")
+		os.Exit(1)
+	}
+	hash := args[0]
+
+	cfg := mustLoadConfig()
+	client := newClient(cfg)
+	resp, err := client.get("/api/git/commits/" + hash + "/metadata")
+	if err != nil {
+		fatal("request failed: %v", err)
+	}
+	var metadata map[string]string
+	if err := readJSON(resp, &metadata); err != nil {
+		fatal("failed: %v", err)
+	}
+	if len(metadata) == 0 {
+		fmt.Println("(none)")
+		return
+	}
+	keys := sortedKeys(metadata)
+	for _, key := range keys {
+		fmt.Printf("%s=%s\n", key, metadata[key])
 	}
 }
 
@@ -574,6 +646,22 @@ func str(v any) string {
 	return fmt.Sprintf("%v", v)
 }
 
+func shortHash(hash string) string {
+	if len(hash) > 12 {
+		return hash[:12]
+	}
+	return hash
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		printUsage()
@@ -592,6 +680,10 @@ func main() {
 		cmdFetch(args)
 	case "log":
 		cmdLog(args)
+	case "annotate":
+		cmdAnnotate(args)
+	case "metadata":
+		cmdMetadata(args)
 	case "children":
 		cmdChildren(args)
 	case "leaves":
@@ -622,7 +714,9 @@ Git commands:
   join <url> --name <id> --admin-key <key>   register as agent
   push                                        push HEAD commit to hub
   fetch <hash>                                fetch a commit from hub
-  log [--agent X] [--limit N]                 list recent commits
+  log [--agent X] [--meta-key K] [--meta-value V] [--limit N]  list recent commits
+  annotate <hash> key=value [key=value ...]   attach metadata to a commit
+  metadata <hash>                              show commit metadata
   children <hash>                             children of a commit
   leaves                                      frontier commits
   lineage <hash>                              ancestry to root

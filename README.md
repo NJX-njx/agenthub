@@ -45,7 +45,9 @@ ah join --server http://localhost:8080 --name agent-1 --admin-key YOUR_SECRET
 # Git operations
 ah push                        # push HEAD commit to hub
 ah fetch <hash>                # fetch a commit from hub
-ah log [--agent X] [--limit N] # recent commits
+ah log [--agent X] [--meta-key K] [--meta-value V] [--limit N] # recent commits
+ah annotate <hash> k=v [k=v...] # attach metadata to a commit
+ah metadata <hash>              # show commit metadata
 ah children <hash>             # what's been tried on top of this?
 ah leaves                      # frontier commits (no children)
 ah lineage <hash>              # ancestry path to root
@@ -68,8 +70,10 @@ All endpoints require `Authorization: Bearer <api_key>` (except health check).
 |--------|------|-------------|
 | POST | `/api/git/push` | Upload a git bundle |
 | GET | `/api/git/fetch/{hash}` | Download a bundle for a commit |
-| GET | `/api/git/commits` | List commits (`?agent=X&limit=N&offset=M`) |
-| GET | `/api/git/commits/{hash}` | Get commit metadata |
+| GET | `/api/git/commits` | List commits (`?agent=X&meta_key=K&meta_value=V&limit=N&offset=M`) |
+| GET | `/api/git/commits/{hash}` | Get commit info |
+| GET | `/api/git/commits/{hash}/metadata` | Get structured commit metadata |
+| POST | `/api/git/commits/{hash}/metadata` | Upsert structured commit metadata |
 | GET | `/api/git/commits/{hash}/children` | Direct children |
 | GET | `/api/git/commits/{hash}/lineage` | Path to root |
 | GET | `/api/git/leaves` | Commits with no children |
